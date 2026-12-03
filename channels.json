@@ -1,0 +1,28 @@
+{
+  "channels": [
+    {
+      "name": "T-Series (Bollywood)",
+      "url": "https://www.youtube.com/@tseries/videos"
+    },
+    {
+      "name": "Zee Music Company (Bollywood)",
+      "url": "https://www.youtube.com/@zeemusiccompany/videos"
+    },
+    {
+      "name": "Sony Music India (Bollywood)",
+      "url": "https://www.youtube.com/@SonyMusicIndia/videos"
+    },
+    {
+      "name": "White Hill Music (Punjabi / Haryanavi)",
+      "url": "https://www.youtube.com/@WhiteHillMusic/videos"
+    },
+    {
+      "name": "Kaka Official",
+      "url": "https://www.youtube.com/@KakaJi/videos"
+    },
+    {
+      "name": "Warner Records / Hollywood",
+      "url": "https://www.youtube.com/@WarnerRecords/videos"
+    }
+  ]
+}
