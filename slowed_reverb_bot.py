@@ -1,3 +1,4 @@
+```python
 import json
 import os
 import subprocess
@@ -202,31 +203,47 @@ def apply_slowed_reverb(input_path: Path, output_path: Path) -> None:
     subprocess.run(cmd, check=True)
 
 
+def sanitize_tags(raw_tags: list[str] | None) -> list[str]:
+    if not raw_tags:
+        return []
+    clean_tags: list[str] = []
+    total_chars = 0
+    for tag in raw_tags:
+        t = str(tag).replace("<", "").replace(">", "").strip()
+        if not t:
+            continue
+        # YouTube API max 500 chars total tags allow karta hai
+        cost = len(t) + (3 if " " in t else 1)
+        if total_chars + cost > 460:
+            break
+        clean_tags.append(t)
+        total_chars += cost
+    return clean_tags
+
+
 def upload_to_youtube(youtube, video_path: Path, metadata: dict) -> str:
-    raw_title = metadata.get("title", "New Song").strip()
-    channel_name = metadata.get("channel", "").strip()
-    suffix = " (Slowed + Reverb)"
-    max_base = 100 - len(suffix)
-    clean_title = raw_title[:max_base].strip() + suffix
+    raw_title = (metadata.get("title") or "New Song").replace("<", "").replace(">", "").strip()
+    clean_title = raw_title[:100]
+
+    raw_desc = (metadata.get("description") or "").replace("<", "").replace(">", "").strip()
+    clean_desc = raw_desc[:5000]
+
+    clean_tags = sanitize_tags(metadata.get("tags"))
 
     privacy = os.environ.get("YT_PRIVACY", "public").strip().lower()
     if privacy not in {"public", "unlisted", "private"}:
         privacy = "public"
 
-    description = (
-        f"{raw_title} — Slowed + Reverb Version\n\n"
-        f"Original Artist / Label: {channel_name}\n"
-        f"Use headphones for the best slowed & reverb experience.\n\n"
-        f"#SlowedAndReverb #SlowedReverb #LofiVibes #Music"
-    )
+    snippet = {
+        "title": clean_title,
+        "description": clean_desc,
+        "categoryId": "10",  # Music category
+    }
+    if clean_tags:
+        snippet["tags"] = clean_tags
 
     body = {
-        "snippet": {
-            "title": clean_title,
-            "description": description,
-            "tags": ["slowed and reverb", "slowed reverb", "lofi", raw_title, channel_name],
-            "categoryId": "10",  # Music category
-        },
+        "snippet": snippet,
         "status": {
             "privacyStatus": privacy,
             "selfDeclaredMadeForKids": False,
@@ -310,3 +327,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+```
