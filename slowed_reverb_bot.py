@@ -140,7 +140,7 @@ def run_yt_dlp_with_clients(base_args: list[str], video_url: str, cookies_path: 
     raise RuntimeError(f"yt-dlp failed for all clients. Last error:\n{last_res.stderr if last_res else 'none'}")
 
 
-def download_video(video_url: str, out_dir: Path, cookies_path: str | None) -> tuple[Path, dict]:
+def download_video(video_url: str, out_dir: Path, cookies_path: str | None) -> tuple[Path, Path | None, dict]:
     info_res = run_yt_dlp_with_clients(["--dump-json", "--no-playlist"], video_url, cookies_path)
     metadata = json.loads(info_res.stdout)
 
@@ -151,6 +151,9 @@ def download_video(video_url: str, out_dir: Path, cookies_path: str | None) -> t
             "bv*+ba/b",
             "--merge-output-format",
             "mp4",
+            "--write-thumbnail",
+            "--convert-thumbnails",
+            "jpg",
             "--no-playlist",
             "-o",
             out_template,
@@ -158,8 +161,18 @@ def download_video(video_url: str, out_dir: Path, cookies_path: str | None) -> t
         video_url,
         cookies_path,
     )
-    downloaded = next(out_dir.glob("original.*"))
-    return downloaded, metadata
+
+    video_path = out_dir / "original.mp4"
+    if not video_path.exists():
+        video_path = next(
+            p for p in out_dir.glob("original.*") if p.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}
+        )
+
+    thumb_path = out_dir / "original.jpg"
+    if not thumb_path.exists():
+        thumb_path = None
+
+    return video_path, thumb_path, metadata
 
 
 def get_sample_rate(input_path: Path) -> int:
@@ -238,7 +251,7 @@ def sanitize_tags(raw_tags: list[str] | None) -> list[str]:
     return clean_tags
 
 
-def upload_to_youtube(youtube, video_path: Path, metadata: dict) -> str:
+def upload_to_youtube(youtube, video_path: Path, thumb_path: Path | None, metadata: dict) -> str:
     raw_title = (metadata.get("title") or "New Song").replace("<", "").replace(">", "").strip()
     clean_title = raw_title[:100]
 
@@ -276,21 +289,33 @@ def upload_to_youtube(youtube, video_path: Path, metadata: dict) -> str:
         if status:
             print(f"Upload progress: {int(status.progress() * 100)}%")
 
-    return response["id"]
+    video_id = response["id"]
+
+    if thumb_path and thumb_path.exists():
+        try:
+            youtube.thumbnails().set(
+                videoId=video_id,
+                media_body=MediaFileUpload(str(thumb_path), mimetype="image/jpeg"),
+            ).execute()
+            print("Original HD thumbnail uploaded successfully!")
+        except Exception as exc:
+            print(f"[WARN] Thumbnail upload failed (verify channel phone in YouTube Studio if needed): {exc}")
+
+    return video_id
 
 
 def process_single_url(youtube, video_url: str, cookies_path: str | None) -> str:
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
         print(f"Downloading: {video_url}")
-        downloaded, metadata = download_video(video_url, tmp_dir, cookies_path)
+        downloaded, thumb_path, metadata = download_video(video_url, tmp_dir, cookies_path)
 
         output_mp4 = tmp_dir / "slowed_reverb.mp4"
         print("Applying Slowed + Reverb effect...")
         apply_slowed_reverb(downloaded, output_mp4)
 
         print("Uploading to YouTube...")
-        uploaded_id = upload_to_youtube(youtube, output_mp4, metadata)
+        uploaded_id = upload_to_youtube(youtube, output_mp4, thumb_path, metadata)
         print(f"Uploaded successfully! Video ID: {uploaded_id}")
         return metadata.get("id", video_url)
 
