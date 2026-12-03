@@ -16,6 +16,14 @@ HISTORY_FILE = Path("processed_videos.json")
 SPEED_FACTOR = 0.85
 MAX_UPLOADS_PER_RUN = 2
 
+# Bina cookies ke chalne wale player clients (priority order)
+CLIENT_PROFILES = [
+    "youtube:player_client=android_vr",
+    "youtube:player_client=tv_simply",
+    "youtube:player_client=ios",
+    "youtube:player_client=mweb",
+]
+
 SKIP_KEYWORDS = (
     "teaser",
     "trailer",
@@ -106,37 +114,50 @@ def is_valid_song(entry: dict) -> bool:
 
     if any(kw in title for kw in SKIP_KEYWORDS):
         return False
-    # 90 sec se 10 min ke beech ke full songs hi process karein
     if duration and (duration < 90 or duration > 600):
         return False
     return True
 
 
-def download_video(video_url: str, out_dir: Path, cookies_path: str | None) -> tuple[Path, dict]:
-    info_cmd = ["yt-dlp", "--dump-json", "--no-playlist"]
-    if cookies_path:
-        info_cmd.extend(["--cookies", cookies_path])
-    info_cmd.append(video_url)
+def run_yt_dlp_with_clients(base_args: list[str], video_url: str, cookies_path: str | None) -> subprocess.CompletedProcess:
+    profiles = [None] if cookies_path else CLIENT_PROFILES
+    last_res = None
 
-    info_res = subprocess.run(info_cmd, capture_output=True, text=True, check=True)
+    for client_arg in profiles:
+        cmd = ["yt-dlp", *base_args]
+        if cookies_path:
+            cmd.extend(["--cookies", cookies_path])
+        elif client_arg:
+            cmd.extend(["--extractor-args", client_arg])
+        cmd.append(video_url)
+
+        res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if res.returncode == 0:
+            return res
+        last_res = res
+        print(f"[WARN] Client '{client_arg or 'cookies'}' failed: {res.stderr.strip().splitlines()[-1] if res.stderr else 'unknown error'}")
+
+    raise RuntimeError(f"yt-dlp failed for all clients. Last error:\n{last_res.stderr if last_res else 'none'}")
+
+
+def download_video(video_url: str, out_dir: Path, cookies_path: str | None) -> tuple[Path, dict]:
+    info_res = run_yt_dlp_with_clients(["--dump-json", "--no-playlist"], video_url, cookies_path)
     metadata = json.loads(info_res.stdout)
 
     out_template = str(out_dir / "original.%(ext)s")
-    dl_cmd = [
-        "yt-dlp",
-        "-f",
-        "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best",
-        "--merge-output-format",
-        "mp4",
-        "--no-playlist",
-        "-o",
-        out_template,
-    ]
-    if cookies_path:
-        dl_cmd.extend(["--cookies", cookies_path])
-    dl_cmd.append(video_url)
-
-    subprocess.run(dl_cmd, check=True)
+    run_yt_dlp_with_clients(
+        [
+            "-f",
+            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best",
+            "--merge-output-format",
+            "mp4",
+            "--no-playlist",
+            "-o",
+            out_template,
+        ],
+        video_url,
+        cookies_path,
+    )
     downloaded = next(out_dir.glob("original.*"))
     return downloaded, metadata
 
@@ -165,9 +186,7 @@ def apply_slowed_reverb(input_path: Path, output_path: Path) -> None:
     sr = get_sample_rate(input_path)
     pts_factor = 1.0 / SPEED_FACTOR
 
-    # Video ko exact audio speed ke hisaab se slow kiya gaya hai taaki sync bana rahe
     video_filter = f"setpts={pts_factor:.6f}*PTS"
-    # Slowed + warm echo/reverb effect
     audio_filter = (
         f"asetrate={sr}*{SPEED_FACTOR},"
         f"aresample={sr},"
@@ -211,7 +230,6 @@ def sanitize_tags(raw_tags: list[str] | None) -> list[str]:
         t = str(tag).replace("<", "").replace(">", "").strip()
         if not t:
             continue
-        # YouTube API max 500 chars total tags allow karta hai
         cost = len(t) + (3 if " " in t else 1)
         if total_chars + cost > 460:
             break
@@ -236,7 +254,7 @@ def upload_to_youtube(youtube, video_path: Path, metadata: dict) -> str:
     snippet = {
         "title": clean_title,
         "description": clean_desc,
-        "categoryId": "10",  # Music category
+        "categoryId": "10",
     }
     if clean_tags:
         snippet["tags"] = clean_tags
