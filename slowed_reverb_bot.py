@@ -12,8 +12,9 @@ from googleapiclient.http import MediaFileUpload
 CHANNELS_FILE = Path("channels.json")
 HISTORY_FILE = Path("processed_videos.json")
 
-# Speed factor (0.85 = 15% slowed, pitch bhi naturally deep hoga)
-SPEED_FACTOR = 0.85
+# 5% slowed (0.95x speed) + 8% deeper/bhari voice (0.92x pitch), bina reverb ke
+SPEED_FACTOR = 0.95
+PITCH_FACTOR = 0.92
 MAX_UPLOADS_PER_RUN = 2
 
 CLIENT_PROFILES = [
@@ -195,15 +196,18 @@ def get_sample_rate(input_path: Path) -> int:
         return 44100
 
 
-def apply_slowed_reverb(input_path: Path, output_path: Path) -> None:
+def apply_audio_video_effect(input_path: Path, output_path: Path) -> None:
     sr = get_sample_rate(input_path)
     pts_factor = 1.0 / SPEED_FACTOR
+    tempo_adjust = SPEED_FACTOR / PITCH_FACTOR
 
+    # Video ko exact 5% slow kiya gaya hai taaki audio-video sync rahe
     video_filter = f"setpts={pts_factor:.6f}*PTS"
+    # Bina reverb ke: 8% bhari/deep aawaz (0.92x pitch) aur exact 5% slowed speed (0.95x)
     audio_filter = (
-        f"asetrate={sr}*{SPEED_FACTOR},"
+        f"asetrate={sr}*{PITCH_FACTOR},"
         f"aresample={sr},"
-        f"aecho=0.8:0.88:60|90:0.4|0.25"
+        f"atempo={tempo_adjust:.6f}"
     )
 
     cmd = [
@@ -310,9 +314,9 @@ def process_single_url(youtube, video_url: str, cookies_path: str | None) -> str
         print(f"Downloading: {video_url}")
         downloaded, thumb_path, metadata = download_video(video_url, tmp_dir, cookies_path)
 
-        output_mp4 = tmp_dir / "slowed_reverb.mp4"
-        print("Applying Slowed + Reverb effect...")
-        apply_slowed_reverb(downloaded, output_mp4)
+        output_mp4 = tmp_dir / "processed.mp4"
+        print("Applying 5% slowed + deeper voice (no reverb)...")
+        apply_audio_video_effect(downloaded, output_mp4)
 
         print("Uploading to YouTube...")
         uploaded_id = upload_to_youtube(youtube, output_mp4, thumb_path, metadata)
