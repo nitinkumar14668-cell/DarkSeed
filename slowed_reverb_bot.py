@@ -13,7 +13,7 @@ CHANNELS_FILE = Path("channels.json")
 HISTORY_FILE = Path("processed_videos.json")
 
 # 5% slowed (0.95x speed) + 8% deeper/bhari voice (0.92x pitch) + 8D panning + 5% directional echo
-SPEED_FACTOR = 0.95
+SPEED_FACTOR = 0.90
 PITCH_FACTOR = 0.92
 MAX_UPLOADS_PER_RUN = 2
 
