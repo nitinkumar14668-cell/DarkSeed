@@ -203,7 +203,7 @@ def apply_audio_video_effect(input_path: Path, output_path: Path) -> None:
 
     # Video ko exact 5% slow kiya gaya hai taaki audio-video sync rahe
     video_filter = f"setpts={pts_factor:.6f}*PTS"
-    # Wide 3D stage + smooth 30-100% L/R wave + subtle room depth + warm bass & crisp vocals + limiter
+    # Wide 3D stage + smooth 30-100% L/R wave + stereo layout fix for AAC + subtle room depth + warm EQ
     audio_filter = (
         f"asetrate={sr}*{PITCH_FACTOR},"
         f"aresample={sr},"
@@ -211,6 +211,7 @@ def apply_audio_video_effect(input_path: Path, output_path: Path) -> None:
         f"aformat=channel_layouts=stereo,"
         f"extrastereo=m=1.4,"
         f"aeval='val(0)*(0.65+0.25*sin(2*PI*0.11*t)+0.10*cos(2*PI*0.065*t))|val(1)*(0.65-0.25*sin(2*PI*0.11*t)+0.10*sin(2*PI*0.083*t))',"
+        f"aformat=channel_layouts=stereo,"
         f"aecho=0.88:0.9:45|75:0.14|0.08,"
         f"bass=g=2.5:f=85,"
         f"treble=g=2:f=8000,"
