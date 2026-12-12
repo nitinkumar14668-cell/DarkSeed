@@ -1,0 +1,282 @@
+name: Fixed Port Tailscale VPS
+
+on:
+  workflow_dispatch:
+    inputs:
+      ssh_password:
+        description: 'Root/SSH password (min 6 char; VNC pehle 8 char use karega)'
+        required: true
+        default: 'vpspass123'
+      solana_version:
+        description: 'Solana/Agave CLI version (stable ya v2.1.14 jaisa)'
+        required: false
+        default: 'stable'
+      anchor_version:
+        description: 'Anchor CLI version'
+        required: false
+        default: '0.31.1'
+      vnc_resolution:
+        description: 'GUI resolution (jaise 1280x720)'
+        required: false
+        default: '1280x720'
+      ollama_model:
+        description: 'Ollama model (deepseek-r1:7b / 14b / 70b)'
+        required: false
+        default: 'deepseek-r1:7b'
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  vps:
+    # Free runner = 16GB RAM. 64GB ke liye larger runner banao aur yahan uska naam likho,
+    # jaise: runs-on: ubuntu-64gb
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
+      SSH_PORT: 2222
+      VNC_PORT: 5901
+      SSH_PASS: ${{ github.event.inputs.ssh_password }}
+      SOLANA_VERSION: ${{ github.event.inputs.solana_version }}
+      ANCHOR_VERSION: ${{ github.event.inputs.anchor_version }}
+      VNC_RESOLUTION: ${{ github.event.inputs.vnc_resolution }}
+      OLLAMA_MODEL: ${{ github.event.inputs.ollama_model }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Install System Build Deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libssl-dev libudev-dev libclang-dev protobuf-compiler jq
+
+      - name: Install GUI (XFCE + TigerVNC)
+        run: |
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            xfce4 xfce4-terminal dbus-x11 x11-xserver-utils \
+            tigervnc-standalone-server tigervnc-tools \
+            xfonts-base fonts-dejavu adwaita-icon-theme
+
+      - name: Cache Solana & Anchor Toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/share/solana
+            ~/.avm
+            ~/.cargo/bin/avm
+          key: solana-${{ env.SOLANA_VERSION }}-anchor-${{ env.ANCHOR_VERSION }}-${{ runner.os }}
+
+      - name: Install Rust Components
+        run: |
+          rustup component add clippy rustfmt || true
+          rustc --version
+          cargo --version
+
+      - name: Install Solana CLI
+        run: |
+          SOLANA_BIN="$HOME/.local/share/solana/install/active_release/bin"
+          if [ ! -x "$SOLANA_BIN/solana" ]; then
+            if [ "$SOLANA_VERSION" = "stable" ]; then
+              URL="https://release.anza.xyz/stable/install"
+            else
+              URL="https://release.anza.xyz/${SOLANA_VERSION}/install"
+            fi
+            sh -c "$(curl -sSfL "$URL")"
+          fi
+          echo "$SOLANA_BIN" >> "$GITHUB_PATH"
+          "$SOLANA_BIN/solana" --version
+
+      - name: Install Anchor via avm
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v avm >/dev/null 2>&1; then
+            cargo install --git https://github.com/coral-xyz/anchor avm --locked --force
+          fi
+          avm install "$ANCHOR_VERSION"
+          avm use "$ANCHOR_VERSION"
+          echo "$HOME/.avm/bin" >> "$GITHUB_PATH"
+          "$HOME/.avm/bin/anchor" --version
+
+      - name: Install Security & Bug-Hunting Tools
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-deny
+
+      - name: Setup Node Package Managers
+        run: |
+          corepack enable
+          corepack prepare pnpm@latest --activate || true
+          node --version
+          yarn --version || true
+
+      - name: Create Local Solana Keypair
+        run: |
+          mkdir -p ~/.config/solana
+          if [ ! -f ~/.config/solana/id.json ]; then
+            solana-keygen new --no-bip39-passphrase -s -o ~/.config/solana/id.json
+          fi
+          solana config set --url localhost >/dev/null
+          solana address
+
+      - name: Verify Toolchain
+        run: |
+          echo "rustc:  $(rustc --version)"
+          echo "cargo:  $(cargo --version)"
+          echo "solana: $(solana --version)"
+          echo "anchor: $(anchor --version)"
+          echo "audit:  $(cargo audit --version)"
+          echo "deny:   $(cargo deny --version)"
+          echo "node:   $(node --version)"
+
+      - name: Expose Tools to Root SSH Session
+        run: |
+          # Single-quoted heredoc: kuch bhi expand nahi hoga, file mein literal likha jayega
+          sudo tee /etc/profile.d/zz-web3-tools.sh > /dev/null <<'EOF'
+          export RUSTUP_HOME=/home/runner/.rustup
+          export CARGO_HOME=/home/runner/.cargo
+          _CLEAN=$(echo "$PATH" | tr ':' '\n' | grep -v '^/etc/skel' | paste -sd: -)
+          export PATH="/home/runner/.local/share/solana/install/active_release/bin:/home/runner/.cargo/bin:/home/runner/.avm/bin:$_CLEAN"
+          unset _CLEAN
+          EOF
+          sudo chmod 644 /etc/profile.d/zz-web3-tools.sh
+
+      - name: Setup Password & SSH Server (Fixed Port)
+        run: |
+          echo "root:$SSH_PASS" | sudo chpasswd
+          echo "runner:$SSH_PASS" | sudo chpasswd
+
+          # Ubuntu socket activation port 22 pe lock karta hai, isko band karo
+          sudo systemctl disable --now ssh.socket || true
+
+          # 00- prefix zaroori hai: sshd pehli value leta hai, aur 50-cloud-init.conf
+          # PasswordAuthentication no set karti hai
+          sudo mkdir -p /etc/ssh/sshd_config.d
+          sudo tee /etc/ssh/sshd_config.d/00-vps.conf > /dev/null <<EOF
+          Port ${SSH_PORT}
+          PermitRootLogin yes
+          PasswordAuthentication yes
+          KbdInteractiveAuthentication yes
+          UsePAM yes
+          EOF
+
+          # sshd -t se pehle yeh directory honi chahiye
+          sudo mkdir -p /run/sshd
+          sudo chmod 755 /run/sshd
+
+          sudo sshd -t
+          sudo systemctl enable ssh
+          sudo systemctl restart ssh
+          sleep 2
+          sudo sshd -T | grep -E '^(port|permitrootlogin|passwordauthentication) '
+          sudo ss -tlnp | grep ":${SSH_PORT}" || { echo "sshd port pe listen nahi kar raha"; exit 1; }
+
+      - name: Connect Tailscale
+        uses: tailscale/github-action@v2
+        with:
+          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+          args: --hostname=fixed-port-vps-${{ github.run_id }}
+
+      - name: Install Ollama + Pull Model
+        run: |
+          sudo apt-get install -y zstd
+          curl -fsSL https://ollama.com/install.sh | sh
+
+          sudo mkdir -p /etc/systemd/system/ollama.service.d
+          sudo tee /etc/systemd/system/ollama.service.d/override.conf > /dev/null <<EOF
+          [Service]
+          Environment="OLLAMA_HOST=0.0.0.0:11434"
+          Environment="OLLAMA_CONTEXT_LENGTH=8192"
+          Environment="OLLAMA_KEEP_ALIVE=-1"
+          EOF
+          sudo systemctl daemon-reload
+          sudo systemctl restart ollama
+
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:11434/api/tags > /dev/null && break
+            sleep 2
+          done
+
+          ollama pull "$OLLAMA_MODEL"
+          ollama list
+          # model ko RAM mein warm rakho
+          curl -s http://127.0.0.1:11434/api/generate \
+            -d "{\"model\":\"$OLLAMA_MODEL\",\"prompt\":\"hi\",\"stream\":false,\"keep_alive\":-1}" > /dev/null
+
+      - name: Install Aider (Free Agent)
+        run: |
+          sudo apt-get install -y pipx
+          pipx install aider-chat
+          sudo tee /etc/profile.d/zz-aider.sh > /dev/null <<EOF
+          export PATH="/home/runner/.local/bin:\$PATH"
+          export OLLAMA_API_BASE=http://127.0.0.1:11434
+          export AIDER_MODEL=ollama_chat/${OLLAMA_MODEL}
+          export AIDER_ANALYTICS_DISABLE=true
+          EOF
+          sudo chmod 644 /etc/profile.d/zz-aider.sh
+          /home/runner/.local/bin/aider --version
+
+      - name: Start GUI (VNC Server)
+        run: |
+          mkdir -p ~/.vnc
+          printf '%s' "$SSH_PASS" | tigervncpasswd -f > ~/.vnc/passwd
+          chmod 600 ~/.vnc/passwd
+
+          nohup Xtigervnc :1 \
+            -geometry "${VNC_RESOLUTION:-1280x720}" -depth 24 \
+            -rfbport "$VNC_PORT" -localhost=0 \
+            -SecurityTypes VncAuth -PasswordFile "$HOME/.vnc/passwd" \
+            -AlwaysShared > ~/.vnc/xvnc.log 2>&1 &
+          sleep 3
+
+          DISPLAY=:1 nohup dbus-launch --exit-with-session startxfce4 > ~/.vnc/xfce.log 2>&1 &
+          sleep 8
+
+          ss -tln | grep -q ":${VNC_PORT} " || { echo "VNC start nahi hua"; cat ~/.vnc/xvnc.log; exit 1; }
+          pgrep -f xfce4-session >/dev/null || { echo "XFCE start nahi hua"; cat ~/.vnc/xfce.log; exit 1; }
+          echo "GUI ready"
+
+      - name: Show Connection Info
+        run: |
+          TS_IP=$(tailscale ip -4 | head -n1)
+          echo "VPS running on Tailscale network!"
+          echo "Tailscale IP: $TS_IP"
+          echo "SSH (root): ssh -p $SSH_PORT root@$TS_IP"
+          echo "SSH (runner, tools seedhe PATH mein): ssh -p $SSH_PORT runner@$TS_IP"
+          echo "VNC (GUI): $TS_IP:$VNC_PORT  | password: SSH password ke pehle 8 characters"
+          echo "Ollama API: http://$TS_IP:11434  | model: $OLLAMA_MODEL"
+          echo "Agent: ssh karke 'cd ~/project && aider' (runner user se)"
+
+      - name: Auto-Rerun Trigger in 5 Hours
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          WORKFLOW_FILE: vps.yml
+          REF: ${{ github.ref_name }}
+        run: |
+          (
+            echo "[Timer] 5 ghante ka countdown shuru..."
+            sleep 18000
+            echo "[Trigger] Naya workflow trigger kiya ja raha hai..."
+            BODY=$(jq -n \
+              --arg ref "$REF" \
+              --arg pw "$SSH_PASS" \
+              --arg sv "$SOLANA_VERSION" \
+              --arg av "$ANCHOR_VERSION" \
+              --arg res "$VNC_RESOLUTION" \
+              --arg om "$OLLAMA_MODEL" \
+              '{ref: $ref, inputs: {ssh_password: $pw, solana_version: $sv, anchor_version: $av, vnc_resolution: $res, ollama_model: $om}}')
+            if curl -sf -X POST \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$REPO/actions/workflows/$WORKFLOW_FILE/dispatches" \
+              -d "$BODY"; then
+              echo "[Trigger] Agla runner dispatch kar diya gaya."
+            else
+              echo "[Trigger] Dispatch FAILED"
+            fi
+          ) &
+
+          # 5 ghante 5 minute: naya runner pehle ready ho jaye
+          sleep 18300
+          echo "Session complete, exiting gracefully."
